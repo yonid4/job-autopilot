@@ -21,11 +21,13 @@ create table if not exists jobs (
     -- generated column for title+company dedup
     title_company text generated always as (lower(title) || '::' || lower(company)) stored,
     embedding     vector(768),
+    listed_at     timestamptz,               -- when the job was originally posted on LinkedIn
     created_at    timestamptz default now()
 );
 
 create index if not exists jobs_title_company_idx on jobs (title_company);
 create index if not exists jobs_embedding_idx on jobs using ivfflat (embedding vector_cosine_ops) with (lists = 100);
+create index if not exists jobs_listed_at_idx on jobs (listed_at desc);
 
 -- RLS: jobs readable by all authenticated users, writable only by service role
 alter table jobs enable row level security;
@@ -114,6 +116,9 @@ create table if not exists applications (
     summary_text    text,
     cover_letter    text,
     pdf_path        text,              -- Supabase Storage path for generated PDF
+    pdf_url         text,              -- public URL for the generated PDF
+    distilled_jd    jsonb,             -- cached distilled JD from tailoring pipeline
+    rewritten_resume jsonb,            -- cached rewritten resume from tailoring pipeline
     hook_project_id uuid references user_projects(id) on delete set null,
     created_at      timestamptz default now(),
     updated_at      timestamptz default now(),
@@ -188,6 +193,24 @@ as $$
       and up.embedding is not null
     order by up.embedding <=> p_embedding
     limit 1;
+$$;
+
+-- Atomic resume activation — deactivates all resumes for the user then activates the given one
+create or replace function set_active_resume(p_user_id uuid, p_resume_id uuid)
+returns void
+language plpgsql
+security definer
+as $$
+begin
+    update resumes
+    set is_active = false
+    where user_id = p_user_id;
+
+    update resumes
+    set is_active = true
+    where id = p_resume_id
+      and user_id = p_user_id;
+end;
 $$;
 
 -- Semantic job search across the shared jobs table

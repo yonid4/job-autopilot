@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -27,6 +28,7 @@ class JobOut(BaseModel):
     description: str | None = None
     salary: str | None = None
     job_level: str | None = None
+    listed_at: datetime | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -67,6 +69,7 @@ class ProjectOut(BaseModel):
 
 class IngestJobRequest(BaseModel):
     url: str
+    hours_old: float | None = None  # used to compute listed_at fallback when LinkedIn omits it
 
 
 class JobManualCreate(BaseModel):
@@ -76,6 +79,7 @@ class JobManualCreate(BaseModel):
     description: str | None = None
     salary: str | None = None
     job_level: str | None = None
+    listed_at: datetime | None = None  # when the job was originally posted
 
 
 class IngestJobResponse(BaseModel):
@@ -84,15 +88,10 @@ class IngestJobResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Tailoring (qualify + cover letter)
+# Tailoring
 # ---------------------------------------------------------------------------
 
-class TailorResumeRequest(BaseModel):
-    job_id: UUID
-    resume_id: UUID | None = None  # defaults to active resume
-
-
-class TailorCoverLetterRequest(BaseModel):
+class TailorQualifyRequest(BaseModel):
     job_id: UUID
     resume_id: UUID | None = None  # defaults to active resume
 
@@ -100,20 +99,14 @@ class TailorCoverLetterRequest(BaseModel):
 class TailorFullRequest(BaseModel):
     job_id: UUID
     resume_id: UUID | None = None  # defaults to active resume
+    generate_pdf: bool = False
 
 
-class TailorResumeResult(BaseModel):
+class TailorQualifyResult(BaseModel):
     application_id: UUID
     fit_score: int                  # 0–100
     strengths: list[str]
     gaps: list[str]
-    summary_text: str
-
-
-class TailorCoverLetterResult(BaseModel):
-    application_id: UUID
-    cover_letter: str
-    hook_project_id: UUID | None = None
 
 
 class TailorFullResult(BaseModel):
@@ -121,9 +114,13 @@ class TailorFullResult(BaseModel):
     fit_score: int
     strengths: list[str]
     gaps: list[str]
+    distilled_jd: dict
+    rewritten_resume: dict
     summary_text: str
     cover_letter: str
     hook_project_id: UUID | None = None
+    pdf_url: str | None = None
+    section_order_suggestion: str | None = None
 
 
 # ---------------------------------------------------------------------------
