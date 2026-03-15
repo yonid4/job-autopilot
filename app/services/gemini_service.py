@@ -110,19 +110,43 @@ class _QualifyResult(BaseModel):
 # Generation functions
 # ---------------------------------------------------------------------------
 
-def qualify_job(resume_chunks: list[str], job_description: str) -> dict:
+def qualify_job(
+    resume_chunks: list[str],
+    job_description: str,
+    distilled_jd: dict | None = None,
+) -> dict:
     """Score a candidate against a job description.
+
+    When *distilled_jd* is provided, its ``core_competencies`` and
+    ``preferred_skills`` lists are used as the JD signal instead of the raw
+    text — producing more focused scoring.  When ``None``, the raw
+    *job_description* is used (backward-compatible behaviour).
 
     Returns {"score": int, "strengths": [...], "gaps": [...]}.
     """
     resume_text = "\n\n".join(resume_chunks)
+
+    if distilled_jd is not None:
+        competencies = distilled_jd.get("core_competencies", [])
+        preferred = distilled_jd.get("preferred_skills", [])
+        jd_signal = (
+            "CORE COMPETENCIES REQUIRED:\n"
+            + "\n".join(f"- {c}" for c in competencies)
+            + (
+                "\n\nPREFERRED SKILLS:\n" + "\n".join(f"- {s}" for s in preferred)
+                if preferred
+                else ""
+            )
+        )
+    else:
+        jd_signal = f"JOB DESCRIPTION:\n{job_description}"
+
     prompt = f"""You are an expert job qualification analyst.
 
 CANDIDATE RESUME (relevant sections):
 {resume_text}
 
-JOB DESCRIPTION:
-{job_description}
+{jd_signal}
 
 SCORING GUIDELINES:
 - 90-100: Excellent match — exceeds most requirements
@@ -145,14 +169,38 @@ Return JSON matching this schema exactly:
     return _QualifyResult.model_validate_json(raw).model_dump()
 
 
+def _extract_tailored_bullets(rewritten_resume: dict) -> str:
+    """Flatten all tailored bullets from a rewritten resume dict into a single string."""
+    lines: list[str] = []
+    for section in ("experience", "projects", "education"):
+        for role in rewritten_resume.get(section, []):
+            for bullet in role.get("bullets", []):
+                if isinstance(bullet, dict):
+                    text = bullet.get("tailored") or bullet.get("original", "")
+                else:
+                    text = str(bullet)
+                if text:
+                    lines.append(f"- {text}")
+    return "\n".join(lines)
+
+
 def generate_summary(
     resume_chunks: list[str],
     job_title: str,
     company: str,
     job_description: str,
+    rewritten_resume: dict | None = None,
 ) -> str:
-    """Generate a 3-4 sentence tailored professional summary."""
-    resume_text = "\n\n".join(resume_chunks)
+    """Generate a 3-4 sentence tailored professional summary.
+
+    When *rewritten_resume* is provided, its tailored bullets are used as the
+    candidate context instead of *resume_chunks*.
+    """
+    if rewritten_resume is not None:
+        resume_text = _extract_tailored_bullets(rewritten_resume)
+    else:
+        resume_text = "\n\n".join(resume_chunks)
+
     prompt = f"""You are an expert resume writer.
 
 Write a tailored 3-4 sentence professional summary for a candidate applying to {job_title} at {company}.
@@ -182,9 +230,31 @@ def generate_cover_letter(
     company: str,
     job_description: str,
     hook_project: str | None = None,
+    rewritten_resume: dict | None = None,
+    distilled_jd: dict | None = None,
 ) -> str:
-    """Generate a tailored cover letter, optionally anchored by a hook project."""
-    resume_text = "\n\n".join(resume_chunks)
+    """Generate a tailored cover letter, optionally anchored by a hook project.
+
+    When *rewritten_resume* is provided, its tailored bullets replace *resume_chunks*.
+    When *distilled_jd* is provided, its competencies and tone replace the raw
+    *job_description* in the prompt.
+    """
+    if rewritten_resume is not None:
+        resume_text = _extract_tailored_bullets(rewritten_resume)
+    else:
+        resume_text = "\n\n".join(resume_chunks)
+
+    if distilled_jd is not None:
+        competencies = distilled_jd.get("core_competencies", [])
+        tone = distilled_jd.get("tone", "")
+        jd_signal = (
+            "CORE COMPETENCIES REQUIRED:\n"
+            + "\n".join(f"- {c}" for c in competencies)
+            + (f"\n\nCOMPANY TONE: {tone}" if tone else "")
+        )
+    else:
+        jd_signal = f"JOB DESCRIPTION:\n{job_description}"
+
     hook_section = (
         f"\nFeatured project hook to weave into the letter:\n{hook_project}\n"
         if hook_project
@@ -197,8 +267,7 @@ Write a tailored cover letter for a candidate applying to {job_title} at {compan
 CANDIDATE RESUME (relevant sections):
 {resume_text}
 
-JOB DESCRIPTION:
-{job_description}
+{jd_signal}
 {hook_section}
 Requirements:
 - 3-4 short paragraphs
