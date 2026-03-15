@@ -14,12 +14,10 @@ from app.models.schemas import (
     ProjectCreate,
     ProjectOut,
     ResumeOut,
-    TailorCoverLetterRequest,
-    TailorCoverLetterResult,
+    TailorQualifyRequest,
+    TailorQualifyResult,
     TailorFullRequest,
     TailorFullResult,
-    TailorResumeRequest,
-    TailorResumeResult,
 )
 from app.services.resume_service import process_resume
 from app.services import job_service
@@ -85,7 +83,7 @@ async def ingest_job(
 ) -> dict:
     """Ingest a job by LinkedIn URL. Returns existing job if already stored."""
     try:
-        job_row, is_new = job_service.ingest_job_by_url(body.url)
+        job_row, is_new = job_service.ingest_job_by_url(body.url, hours_old=body.hours_old)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     return {"job_id": job_row["id"], "created": is_new}
@@ -104,6 +102,7 @@ async def ingest_job_manual(
         description=body.description,
         salary=body.salary,
         job_level=body.job_level,
+        listed_at=body.listed_at,
     )
     return {"job_id": job_row["id"], "created": is_new}
 
@@ -111,10 +110,11 @@ async def ingest_job_manual(
 @router.get("/jobs", response_model=list[JobOut])
 async def list_jobs(
     limit: int = Query(default=50, ge=1, le=200),
+    hours_old: float | None = Query(default=None, gt=0, description="Only return jobs listed within this many hours"),
     user_id: str = Depends(get_current_user_id),
 ) -> list[dict]:
-    """List recently ingested jobs."""
-    return job_service.list_jobs(limit=limit)
+    """List recently ingested jobs, optionally filtered to jobs posted within hours_old hours."""
+    return job_service.list_jobs(limit=limit, hours_old=hours_old)
 
 
 # ---------------------------------------------------------------------------
@@ -146,30 +146,14 @@ async def list_projects(user_id: str = Depends(get_current_user_id)) -> list[dic
 # Tailoring
 # ---------------------------------------------------------------------------
 
-@router.post("/tailor/resume", response_model=TailorResumeResult)
-async def tailor_resume(
-    body: TailorResumeRequest,
+@router.post("/tailor/qualify", response_model=TailorQualifyResult)
+async def tailor_qualify(
+    body: TailorQualifyRequest,
     user_id: str = Depends(get_current_user_id),
 ) -> dict:
-    """Generate a tailored professional summary + fit score for a job."""
+    """Distill JD, score fit, return score + gaps. Fast and cheap."""
     try:
-        return tailoring_engine.tailor_resume(
-            user_id=user_id,
-            job_id=str(body.job_id),
-            resume_id=str(body.resume_id) if body.resume_id else None,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-
-
-@router.post("/tailor/cover-letter", response_model=TailorCoverLetterResult)
-async def tailor_cover_letter(
-    body: TailorCoverLetterRequest,
-    user_id: str = Depends(get_current_user_id),
-) -> dict:
-    """Generate a tailored cover letter (with best project hook) for a job."""
-    try:
-        return tailoring_engine.tailor_cover_letter(
+        return tailoring_engine.tailor_qualify(
             user_id=user_id,
             job_id=str(body.job_id),
             resume_id=str(body.resume_id) if body.resume_id else None,
@@ -183,12 +167,13 @@ async def tailor_full(
     body: TailorFullRequest,
     user_id: str = Depends(get_current_user_id),
 ) -> dict:
-    """Run the full tailoring pipeline: fit score + summary + cover letter in one call."""
+    """Run the full tailoring pipeline: fit score + rewritten resume + cover letter."""
     try:
         return tailoring_engine.tailor_full(
             user_id=user_id,
             job_id=str(body.job_id),
             resume_id=str(body.resume_id) if body.resume_id else None,
+            generate_pdf=body.generate_pdf,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
