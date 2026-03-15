@@ -12,8 +12,10 @@ from app.models.schemas import (
     ProjectCreate,
     ProjectOut,
     ResumeOut,
-    TailorFullRequest as TailorRequest,
-    TailorFullResult as TailorResult,
+    TailorQualifyRequest,
+    TailorFullRequest,
+    TailorQualifyResult,
+    TailorFullResult,
 )
 
 
@@ -79,19 +81,82 @@ def test_ingest_job_response():
     assert r.created is True
 
 
-def test_tailor_request_no_resume():
-    r = TailorRequest(job_id=uuid4())
+def test_tailor_qualify_request_no_resume():
+    r = TailorQualifyRequest(job_id=uuid4())
     assert r.resume_id is None
 
 
-def test_tailor_result():
-    result = TailorResult(
+def test_tailor_qualify_request_with_resume():
+    rid = uuid4()
+    r = TailorQualifyRequest(job_id=uuid4(), resume_id=rid)
+    assert r.resume_id == rid
+
+
+def test_tailor_full_request_defaults():
+    r = TailorFullRequest(job_id=uuid4())
+    assert r.resume_id is None
+    assert r.generate_pdf is False
+
+
+def test_tailor_full_request_with_pdf():
+    r = TailorFullRequest(job_id=uuid4(), generate_pdf=True)
+    assert r.generate_pdf is True
+
+
+def test_tailor_qualify_result():
+    result = TailorQualifyResult(
         application_id=uuid4(),
-        fit_score=85,
+        fit_score=82,
         strengths=["Python", "FastAPI"],
         gaps=["Kubernetes"],
-        summary_text="Strong fit for backend role.",
+    )
+    assert result.fit_score == 82
+    assert len(result.strengths) == 2
+    assert "Kubernetes" in result.gaps
+
+
+def test_tailor_qualify_result_rejects_invalid_score():
+    with pytest.raises(Exception):
+        TailorQualifyResult(
+            application_id=uuid4(),
+            fit_score="not-an-int",  # type: ignore[arg-type]
+            strengths=[],
+            gaps=[],
+        )
+
+
+def test_tailor_full_result():
+    result = TailorFullResult(
+        application_id=uuid4(),
+        fit_score=85,
+        strengths=["Python"],
+        gaps=["Docker"],
+        distilled_jd={"role_title": "SWE", "core_competencies": ["Python"]},
+        rewritten_resume={"experience": []},
+        summary_text="Strong candidate.",
         cover_letter="Dear Hiring Manager...",
     )
     assert result.fit_score == 85
-    assert len(result.strengths) == 2
+    assert result.hook_project_id is None
+    assert result.pdf_url is None
+    assert result.section_order_suggestion is None
+
+
+def test_tailor_full_result_with_optional_fields():
+    pid = uuid4()
+    result = TailorFullResult(
+        application_id=uuid4(),
+        fit_score=90,
+        strengths=["Python"],
+        gaps=[],
+        distilled_jd={},
+        rewritten_resume={},
+        summary_text="Great.",
+        cover_letter="Hi.",
+        hook_project_id=pid,
+        pdf_url="https://storage.example.com/resume.pdf",
+        section_order_suggestion="experience,skills,education",
+    )
+    assert result.hook_project_id == pid
+    assert result.pdf_url is not None
+    assert result.section_order_suggestion == "experience,skills,education"
