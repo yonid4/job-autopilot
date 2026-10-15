@@ -98,7 +98,7 @@ class FakeApi:
     def __init__(self, *payloads: dict) -> None:
         self.payloads = list(payloads)
 
-    def _fetch(self, url: str, headers: dict) -> FakeResponse:
+    def _fetch(self, url: str, headers: dict, timeout: float | None = None) -> FakeResponse:
         return FakeResponse(self.payloads.pop(0))
 
 

@@ -5,6 +5,7 @@ import time
 from urllib.parse import urlencode
 
 # Third-party
+import requests
 from linkedin_api import Linkedin
 from requests.cookies import RequestsCookieJar
 
@@ -37,6 +38,10 @@ _JOB_CARDS_PATH = "/voyagerJobsDashJobCards"
 _JOB_CARDS_DECORATION = "com.linkedin.voyager.dash.deco.jobs.search.JobSearchCardsCollection-174"
 _JOB_CARD_TYPE = "com.linkedin.voyager.dash.jobs.JobPostingCard"
 _SEARCH_PAGE_SIZE = 25
+# linkedin_api sets no timeout, so a stalled response would hang the run until
+# GitHub kills the job. A timeout or dropped connection is retried once.
+_SEARCH_TIMEOUT_SECONDS = 30
+_SEARCH_RETRY_DELAY_SECONDS = 10
 _REMOTE_WORKPLACE = "2"
 # These characters are the query's own syntax; inside the keywords they change
 # its structure and LinkedIn silently returns nothing.
@@ -143,6 +148,33 @@ def _track_query(keywords: str, company_ids: list[str], location: dict) -> str:
     )
 
 
+def _fetch_cards_page(api: Linkedin, uri: str) -> requests.Response:
+    """GET one page of search cards, retrying once on a timeout or dropped
+    connection — LinkedIn occasionally stalls a response mid-read."""
+    for attempt in (1, 2):
+        try:
+            return api._fetch(
+                uri,
+                headers={"accept": "application/vnd.linkedin.normalized+json+2.1"},
+                timeout=_SEARCH_TIMEOUT_SECONDS,
+            )
+        except (requests.Timeout, requests.ConnectionError) as e:
+            if attempt == 2:
+                raise
+            print(f"[linkedin] search request failed ({type(e).__name__}) — retrying in "
+                  f"{_SEARCH_RETRY_DELAY_SECONDS}s")
+            time.sleep(_SEARCH_RETRY_DELAY_SECONDS)
+    raise AssertionError("unreachable")
+
+
+def _failure_hint(error: Exception) -> str:
+    """Point at the cookies only when LinkedIn actually rejected the session."""
+    if isinstance(error, requests.HTTPError) and error.response is not None \
+            and error.response.status_code in (401, 403):
+        return " (session expired — refresh LINKEDIN_LI_AT / LINKEDIN_JSESSIONID)"
+    return ""
+
+
 def _search_cards(api: Linkedin, query: str) -> tuple[list[dict], int, list[str]]:
     """Every search card for `query`, paged up to config.RESULTS_WANTED.
 
@@ -161,10 +193,7 @@ def _search_cards(api: Linkedin, query: str) -> tuple[list[dict], int, list[str]
             "query": query,
             "start": start,
         }
-        res = api._fetch(
-            f"{_JOB_CARDS_PATH}?{urlencode(params, safe='(),:')}",
-            headers={"accept": "application/vnd.linkedin.normalized+json+2.1"},
-        )
+        res = _fetch_cards_page(api, f"{_JOB_CARDS_PATH}?{urlencode(params, safe='(),:')}")
         res.raise_for_status()
         data = res.json()
         included = data.get("included", [])
@@ -255,7 +284,7 @@ def _run_track_searches(api: Linkedin) -> tuple[list[Job], list[str]]:
                     api, _track_query(spec["keywords"], company_ids, location)
                 )
             except Exception as e:
-                errors.append(f"LinkedIn search failed for {label} (session may be expired): {e}")
+                errors.append(f"LinkedIn search failed for {label}{_failure_hint(e)}: {e}")
                 continue
             searched = True
             new = 0
