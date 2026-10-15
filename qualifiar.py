@@ -112,15 +112,25 @@ Reply with a valid JSON array only — no markdown fences, no extra text. Each e
 Jobs with qualification_score >= 80 are considered a good match."""
 
 
+def _models() -> list[str]:
+    """Primary model, then the fallback tried when the primary is overloaded."""
+    primary = getattr(config, "GEMINI_PRIMARY_MODEL", None) or "gemini-2.5-flash"
+    fallback = getattr(config, "GEMINI_FALLBACK_MODEL", None) or "gemini-2.5-flash"
+    return list(dict.fromkeys([primary, fallback]))
+
+
 def call_gemini(jobs: list[Job], resume: ResumeData) -> list[QualifierData]:
     global client, _current_key
     prompt = _create_analysis_prompt(jobs, resume)
 
+    models = _models()
+    model_index = 0
     keys_tried = 0
     while keys_tried < len(config.GEMINI_API_KEYS):
+        model = models[model_index]
         try:
             response = client.models.generate_content(
-                model="gemini-2.5-flash",
+                model=model,
                 config=types.GenerateContentConfig(
                     system_instruction=prompt,
                     response_mime_type="application/json",
@@ -133,14 +143,20 @@ def call_gemini(jobs: list[Job], resume: ResumeData) -> list[QualifierData]:
             if e.code == 429:
                 _current_key = next(_key_cycle)
                 client = genai.Client(api_key=_current_key)
-                print(f"[gemini] quota hit — rotating to next key")
+                print("[gemini] quota hit — rotating to next key")
                 keys_tried += 1
             else:
                 raise
         except ServerError as e:
-            if e.code == 503:
-                raise GeminiOverloadError(_create_fallback_prompt(jobs, resume))
-            raise
+            if e.code != 503:
+                raise
+            # Overloaded: retry the same batch on the next model, and only
+            # fall back to the manual prompt once every model is overloaded.
+            if model_index + 1 < len(models):
+                model_index += 1
+                print(f"[gemini] {model} overloaded (503) — retrying on {models[model_index]}")
+                continue
+            raise GeminiOverloadError(_create_fallback_prompt(jobs, resume))
     raise RuntimeError("All Gemini API keys exhausted their quota")
 
 
