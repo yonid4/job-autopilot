@@ -6,7 +6,7 @@ on:
       branch:
         description: "Code branch to run"
         required: false
-        default: "linkedin-hiringcafe"
+        default: "feat/linkedin-company-search"
       hours_old:
         description: "Only fetch jobs posted in the last N hours"
         required: false
