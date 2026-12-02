@@ -37,8 +37,6 @@ jobs:
         with:
           # Scheduled runs have no inputs, so every input needs a fallback here;
           # without one, checkout resolves to main, which lacks the scraper code.
-          # TODO: change this fallback (and the input default above) to
-          # linkedin-hiringcafe once feat/linkedin-company-search is merged or deleted.
           ref: ${{ inputs.branch || 'feat/linkedin-company-search' }}
 
       - uses: actions/setup-python@v5
