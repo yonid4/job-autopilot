@@ -1,19 +1,21 @@
 name: Check Application Email
 
 on:
-  schedule:
-    # Once a day at 14:47 UTC — 7:47am Pacific in summer, 6:47am in winter (cron
-    # is UTC and doesn't follow daylight saving). Off the top of the hour on
-    # purpose: GitHub's scheduler is busiest at :00, so runs there are delayed
-    # the most. The 48h lookback plus the processed-label bookkeeping means a
-    # missed or delayed run is caught up by the next one rather than lost.
-    - cron: "47 14 * * *"
+  # Daily schedule turned off: the inbox check now runs as a Claude scheduled
+  # task. Uncomment to run it from GitHub Actions again.
+  # schedule:
+  #   # Once a day at 14:47 UTC — 7:47am Pacific in summer, 6:47am in winter (cron
+  #   # is UTC and doesn't follow daylight saving). Off the top of the hour on
+  #   # purpose: GitHub's scheduler is busiest at :00, so runs there are delayed
+  #   # the most. The 48h lookback plus the processed-label bookkeeping means a
+  #   # missed or delayed run is caught up by the next one rather than lost.
+  #   - cron: "47 14 * * *"
   workflow_dispatch:
     inputs:
       branch:
         description: "Code branch to run"
         required: false
-        default: "linkedin-hiringcafe"
+        default: "feat/linkedin-company-search"
       lookback_hours:
         description: "How far back to read the inbox"
         required: false
@@ -33,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.branch || 'linkedin-hiringcafe' }}
+          ref: ${{ github.event.inputs.branch || 'feat/linkedin-company-search' }}
 
       - uses: actions/setup-python@v5
         with:
