@@ -143,6 +143,19 @@ def test_search_keeps_semantic_search_cards(monkeypatch: pytest.MonkeyPatch) -> 
     assert reported == 1 and skipped == []
 
 
+def test_search_that_keeps_nothing_of_what_linkedin_reports_is_an_error(
+    two_locations: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pages = iter([([], 5, ["1", "2"]), ([], 0, [])])
+    monkeypatch.setattr(linkedin_service, "_search_cards", lambda api, query: next(pages))
+
+    jobs, errors = linkedin_service._run_track_searches(api=None)
+
+    assert jobs == []
+    assert len(errors) == 1
+    assert "track B / Metro" in errors[0] and "0 of 5" in errors[0]
+
+
 def test_search_with_no_results_reports_zero() -> None:
     api = FakeApi({"data": {"paging": {"total": 0}}, "included": []})
 

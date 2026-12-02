@@ -309,6 +309,12 @@ def _run_track_searches(api: Linkedin) -> tuple[list[Job], list[str]]:
             if skipped:
                 print(f"[linkedin] {label}: {len(skipped)} posting(s) in the response but not kept: "
                       f"{', '.join(skipped)}")
+            # LinkedIn found postings but none survived parsing: the response
+            # format has likely changed. Report it as an error so the run's
+            # Discord digest warns instead of quietly saying "0 matches".
+            if reported and not cards:
+                errors.append(f"LinkedIn search for {label} kept 0 of {reported} reported posting(s) "
+                              "— the response format may have changed")
             time.sleep(random.uniform(2, 4))
         if not searched:
             continue
