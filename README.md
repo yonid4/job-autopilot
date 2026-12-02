@@ -4,19 +4,22 @@ Automatically scrapes job postings, filters them against your resume using Gemin
 
 ## How It Works
 
-1. **Scrapes** job listings from your chosen source — LinkedIn (cookie-based auth via the `linkedin-api` library) or [hiring.cafe](https://hiringcafe.com) (no authentication required). Select one with the `SCRAPER` config variable.
-2. **Parses** your resume PDF using Gemini to extract structured data (cached as `resume.json`)
-3. **Qualifies** each job by scoring resume-to-job fit with Gemini AI — only jobs scoring ≥ 80/100 pass. The score goes in the Score column and Gemini's reasoning and matching strengths go in Notes.
-4. **Writes** new qualifying jobs to your Google Sheet, skipping duplicates and blocked companies
-5. **Sorts** the tab by Score, highest first, and highlights rows scoring ≥ 90 in light green
+1. **Scrapes** job listings from your chosen source — LinkedIn (cookie-based auth via the `linkedin-api` library) or [hiring.cafe](https://hiringcafe.com) (no authentication required). Select one with the `SCRAPER` config variable. On LinkedIn, it runs one search per [company track](#linkedin-company-tracks) per location: a fixed list of target companies and role keywords, searched in each metro and in US remote.
+2. **Skips** jobs already in any tab of your sheet and jobs from blocked companies
+3. **Prefilters** the rest with free rules before anything is sent to Gemini: senior, lead, manager and intern titles are dropped from the search results, then descriptions that require 3+ years, target only 2026-or-later graduates, or need a security clearance (see [Prefilter](#prefilter)). The same job posted once per city is merged into one.
+4. **Parses** your resume PDF using Gemini to extract structured data (cached as `resume.json`)
+5. **Qualifies** each job by scoring resume-to-job fit with Gemini AI — only jobs scoring ≥ 80/100 pass. The score goes in the Score column and Gemini's reasoning and matching strengths go in Notes. Rejected jobs are logged with their score and the main gap. If the primary model is overloaded, the batch is retried on `GEMINI_FALLBACK_MODEL`.
+6. **Writes** new qualifying jobs to your Google Sheet
+7. **Sorts** the tab by Score, highest first, and highlights rows scoring ≥ 90 in light green
+8. **Notifies** a Discord channel per track with a digest of the jobs it added, or a heartbeat when there were none. Scrape errors and Gemini overloads are called out in the digest, so a quiet run that's actually broken doesn't look like a quiet day.
 
-And separately, on its own schedule (`check_email.py`):
+And separately, as its own run (`check_email.py`):
 
-6. **Reads** recent mail from your Gmail inbox
-7. **Classifies** each message — rejection, online assessment, interview, offer, acknowledgement, or noise
-8. **Matches** it to the application it's about, across every tab in your sheet
-9. **Marks** the row's Application Status and records what the email said
-10. **Notifies** you on Discord when the news is good
+1. **Reads** recent mail from your Gmail inbox
+2. **Classifies** each message — rejection, online assessment, interview, offer, acknowledgement, or noise
+3. **Matches** it to the application it's about, across every tab in your sheet
+4. **Marks** the row's Application Status and records what the email said
+5. **Notifies** you on Discord when the news is good
 
 See [Email status tracking](#email-status-tracking) below.
 
@@ -64,6 +67,9 @@ LINKEDIN_JSESSIONID=your_jsessionid_cookie_value
 - **`GOOGLE_CREDENTIALS_PATH`** — path to your service account JSON key file (see step 3)
 - **`LINKEDIN_LI_AT`** — your LinkedIn `li_at` session cookie (see "Getting LinkedIn Cookies" below)
 - **`LINKEDIN_JSESSIONID`** — your LinkedIn `JSESSIONID` cookie (see "Getting LinkedIn Cookies" below)
+
+- **`DISCORD_WEBHOOK_URL_STARTUP`** *(optional)* — the Discord webhook the company-track job
+  digests are posted to (both tracks share it). Unset = no job notifications.
 
 `.env.example` also lists the Gmail and Discord variables the email checker uses — see
 [Email status tracking](#email-status-tracking).
@@ -149,6 +155,61 @@ STATUS_ON_SCRAPE = "Have Not Applied"
 in `config.py`. `BLOCKED_COMPANIES` can likewise be extended via the
 `BLOCKED_COMPANIES` env var (comma-separated, e.g. `BLOCKED_COMPANIES="Google,Meta"`).
 
+### LinkedIn company tracks
+
+With `SCRAPER = "linkedin"`, `LINKEDIN_COMPANY_TRACKS` replaces the single
+`SEARCH_TERM` / `LOCATION` search. Each track is a set of companies and the role keywords to
+search them for, and it's searched once in every entry of `LINKEDIN_LOCATIONS`:
+
+```python
+LINKEDIN_COMPANY_TRACKS = {
+    "A": {
+        "companies": {"Bright Data": "4000016", "Deloitte": "1038", "Slalom": "166000"},
+        "keywords": "solutions engineer OR forward deployed OR implementation engineer"
+                    " OR integration engineer OR software engineer",
+    },
+    "B": { ... },
+}
+LINKEDIN_LOCATIONS = [
+    {"name": "San Francisco Bay Area", "geo_id": "90000084", "remote": False},
+    ...
+    {"name": "United States", "geo_id": "103644278", "remote": True},
+]
+DISTANCE = 25   # miles around each metro; remote searches ignore it
+```
+
+- **Company IDs** are the numeric IDs LinkedIn's company filter uses, not names.
+- **Keywords** must stay plain `a OR b`. LinkedIn returns nothing for parentheses or several
+  quoted phrases, and ignores `NOT`; the title prefilter does that job instead.
+- **`geo_id`** is LinkedIn's location ID. A location name on its own is ignored by the search.
+- Leave `LINKEDIN_COMPANY_TRACKS` empty to fall back to the single `SEARCH_TERM` / `LOCATION`
+  search.
+
+The log shows, per track and location, how many results LinkedIn reported, how many were kept,
+and a count per company, so a company whose ID returns nothing stands out. If LinkedIn reports
+postings but none of them can be read, the run records it as an error, which also shows in the
+Discord digest. A search that stalls times out after 30 seconds and is retried once.
+
+### Prefilter
+
+`prefilter.py` drops jobs with free rules before the paid Gemini call. All of its settings are
+in `config.py`:
+
+| Setting | What it does |
+|---|---|
+| `EXCLUDE_TITLE_TERMS` | Titles containing any of these whole words (senior, staff, lead, manager, intern…) are dropped before the description is even fetched |
+| `IC_TITLE_PHRASES` | Standard titles that would otherwise trip the list above, e.g. "Member of Technical Staff" |
+| `MAX_REQUIRED_YEARS` | Drop when the description *requires* this many years or more (default 3, so "2+" passes). Sentences with a `PREFERRED_MARKERS` word don't count |
+| `GRAD_YEAR_CUTOFF` | Drop when every graduation year the description names is this year or later (default 2026) |
+| `CLEARANCE_TERMS` | Drop roles that need a security clearance. `CLEARANCE_NEGATIONS` ("no clearance required") are removed first |
+
+Each dropped job is logged with the rule that dropped it. After the prefilter, the same job posted
+once per city (same company, title and description) is merged and sent to Gemini once.
+
+> **Keep these in sync with the workflow.** The scheduled GitHub Actions run writes its own
+> `config.py` from `.github/workflows/scrape_linkedin.yml` on `main`, so changes to the tracks,
+> locations or prefilter lists in your local `config.py` don't reach it on their own.
+
 ## Running
 
 ```bash
@@ -169,7 +230,15 @@ can paste it into [Gemini](https://gemini.google.com) by hand.
 
 - **Locally:** `python3 scheduler.py` runs `main.py` every `HOURS_OLD` hours between 5am and 6pm
   Pacific.
-- **GitHub Actions:** the **Run Job Scraper** workflow (`.github/workflows/dispatch.yml` on the
+- **GitHub Actions, scheduled:** the **Scrape LinkedIn Companies** workflow
+  (`.github/workflows/scrape_linkedin.yml` on `main`) runs the company tracks twice a day, at
+  19:20 and 00:20 UTC (12:20 and 17:20 Pacific in summer, an hour earlier in winter). It checks
+  out `feat/linkedin-company-search`, writes its own `config.py`, and looks back 28 hours, so a
+  late or skipped run is covered by the next one. Runs never overlap. You can also start it by
+  hand with a branch, `HOURS_OLD` and tab name. Secrets: `SPREAD_SHEET_ID`, `GOOGLE_SHEETS_CREDS`,
+  `RESUME_JSON`, `GEMINI_API_KEY` and/or `GEMINI_API_KEYS`, `LINKEDIN_LI_AT`,
+  `LINKEDIN_JSESSIONID`, plus optional `BLOCKED_COMPANIES` and `DISCORD_WEBHOOK_URL_STARTUP`.
+- **GitHub Actions, on demand:** the **Run Job Scraper** workflow (`.github/workflows/dispatch.yml` on the
   default branch) is started by hand from the Actions tab. It writes its own `config.py`, so the
   search settings live in the workflow file. Its inputs pick the code branch, scraper,
   `HOURS_OLD`, `RESULTS_WANTED`, and the tab to write to (default: today's Pacific date, e.g.
@@ -272,10 +341,12 @@ python3 check_email.py                   # for real
 
 A dry run leaves Gmail untouched too, so you can repeat it until the plan looks right.
 
-The **Check Application Email** workflow (`.github/workflows/check_email.yml`) runs it once a day
-at 14:47 UTC, and can also be started by hand with a branch, lookback window and dry-run toggle.
-It must live on the repo's **default branch** — GitHub only schedules workflows from there — while
-it checks the code out from `linkedin-hiringcafe`. It needs these secrets: `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`,
+The daily inbox check now runs as a Claude scheduled task, so the **Check Application Email**
+workflow (`.github/workflows/check_email.yml` on `main`) has its schedule commented out. You can
+still start it by hand from the Actions tab with a branch, lookback window and dry-run toggle; it
+checks the code out from `feat/linkedin-company-search` by default. To schedule it on GitHub
+again, uncomment the `schedule:` block in the copy on `main` (GitHub only schedules workflows
+from the default branch). It needs these secrets: `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`,
 `GMAIL_REFRESH_TOKEN`, `DISCORD_WEBHOOK_URL`, plus the `SPREAD_SHEET_ID`, `GOOGLE_SHEETS_CREDS`
 and `GEMINI_API_KEY(S)` the scraper already uses. `DISCORD_MENTION` is read from a repository
 *variable* rather than a secret.
@@ -296,14 +367,30 @@ python3 test_hiringcafe.py
 A smoke test for the hiring.cafe scraper. It calls the real hiring.cafe API with your
 `config.py` filters, with a smaller result limit, and prints what came back.
 
+```bash
+pytest test_prefilter.py test_merge_postings.py test_linkedin_tracks.py \
+       test_qualifier_logging.py test_discord_jobs.py
+```
+
+Unit tests with no network access: LinkedIn, Gemini and the Discord webhook are stubbed.
+
+| File | Covers |
+|---|---|
+| `test_prefilter.py` | Title, years, graduation-year and clearance rules |
+| `test_merge_postings.py` | Merging the same job posted once per city |
+| `test_linkedin_tracks.py` | Per-company tallies and error reporting in the track searches |
+| `test_qualifier_logging.py` | Matching Gemini results to jobs, re-sending unscored ones, rejection logging |
+| `test_discord_jobs.py` | The per-track Discord job digest and heartbeat |
+
 ## Project Structure
 
 ```
 job-autopilot/
 ├── main.py              # Entry point — selects scraper and orchestrates the pipeline
 ├── scheduler.py         # Runs main.py every HOURS_OLD hours, 5am–6pm Pacific
-├── linkedin_service.py  # Fetches jobs via LinkedIn API (cookie auth)
+├── linkedin_service.py  # LinkedIn company-track and single searches (cookie auth)
 ├── hiringcafe_service.py # Fetches jobs from hiring.cafe (no auth)
+├── prefilter.py         # Free title/description rules and same-posting merge before Gemini
 ├── qualifiar.py         # Gemini AI resume-to-job scoring
 ├── resume_processor.py  # PDF parsing and resume caching
 ├── sheets.py            # Google Sheets read/write, tab creation, sorting, highlighting
@@ -314,16 +401,17 @@ job-autopilot/
 ├── email_model.py       # Email and verdict data models
 ├── application_matcher.py # Works out which sheet row an email is about
 ├── application_status.py  # Status names and the forward-only status ladder
-├── discord_notifier.py  # Webhook notifications for good news
+├── discord_notifier.py  # Webhook notifications: good news and per-track job digests
 ├── gemini_client.py     # Shared Gemini JSON calls with key rotation
 ├── test_email_tracker.py # Offline tests for the email pipeline
 ├── test_hiringcafe.py   # Live smoke test for the hiring.cafe scraper
+├── test_*.py            # Offline unit tests: prefilter, merge, tracks, qualifier, Discord
 ├── config.example.py    # Configuration template
 ├── config.py            # Your configuration (not committed)
 ├── .env.example         # Environment variable template
 ├── requirements.txt
 ├── .github/workflows/
-│   └── check_email.yml  # Daily email check (the scraper workflow lives on the default branch)
+│   └── check_email.yml  # Copy of the email workflow; the live workflows are on main
 ├── .env                 # Your secrets (not committed)
 ├── resume.pdf           # Your resume (not committed)
 ├── gmail_client_secret.json # Gmail OAuth client (not committed)
