@@ -37,6 +37,7 @@ _JOB_TYPE_MAP = {
 _JOB_CARDS_PATH = "/voyagerJobsDashJobCards"
 _JOB_CARDS_DECORATION = "com.linkedin.voyager.dash.deco.jobs.search.JobSearchCardsCollection-174"
 _JOB_CARD_TYPE = "com.linkedin.voyager.dash.jobs.JobPostingCard"
+_DETAILS_CARD_SUFFIX = ",JOB_DETAILS)"
 _SEARCH_PAGE_SIZE = 25
 # linkedin_api sets no timeout, so a stalled response would hang the run until
 # GitHub kills the job. A timeout or dropped connection is retried once.
@@ -198,11 +199,14 @@ def _search_cards(api: Linkedin, query: str) -> tuple[list[dict], int, list[str]
         data = res.json()
         included = data.get("included", [])
         seen_ids |= _posting_ids(included)
-        # Each posting comes back as a JOBS_SEARCH card (title, company,
-        # location) and an empty JOB_DETAILS card; only the first is useful.
+        # Each posting comes back as a search card (title, company, location)
+        # and an empty JOB_DETAILS card; only the first is useful. The search
+        # card's tag changed from JOBS_SEARCH to SEMANTIC_SEARCH on Nov 19 2026,
+        # so match on "not the details card" rather than on the tag.
         page = [
             item for item in included
-            if item.get("$type") == _JOB_CARD_TYPE and "JOBS_SEARCH" in item.get("entityUrn", "")
+            if item.get("$type") == _JOB_CARD_TYPE
+            and not item.get("entityUrn", "").endswith(_DETAILS_CARD_SUFFIX)
         ]
         total = data.get("data", {}).get("paging", {}).get("total", 0)
         reported = reported or total
